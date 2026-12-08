@@ -1,55 +1,39 @@
-# Copy to config/config.yaml (python -m linkedin_bot init does this) and edit.
+# Copy to config/config.yaml (python -m linkedin_bot init does this) and edit,
+# or change everything from the control panel (python -m linkedin_bot ui).
+
+# Companies to collect. linkedin_slug / linkedin_ids are filled in automatically the
+# first time (from the company's LinkedIn page); check them in the control panel.
+# linkedin_ids is what makes the search exact (LinkedIn's "Company" filter, f_C).
+companies:
+  - name: "Synchrony"
+  - name: "Capital One"
+  - name: "Morgan Stanley"
+  - name: "RBC"
+  - name: "Wells Fargo"
+  - name: "Goldman Sachs"
+  - name: "Citi"
+  - name: "Navy Federal Credit Union"
+  - name: "LPL Financial"
+  - name: "Vanguard"
+  - name: "Fidelity Investments"
+  - name: "MUFG"
 
 search:
-  # Every keyword is searched in every location (and for every company below).
-  keywords:
-    - "Data Engineer"
-    - "Software Engineer"
-  locations:
-    - "United States"
-    - "India"
-  posted_within_hours: 24        # only jobs posted in the last N hours (null = any time)
-  easy_apply_only: false         # false = also log "apply on company website" jobs as 'external'
-  experience_levels: []          # 1=Internship 2=Entry 3=Associate 4=Mid-Senior 5=Director 6=Executive
-  workplace_types: []            # 1=On-site 2=Remote 3=Hybrid
-  max_pages_per_search: 2        # 25 jobs per page
+  keywords: []                  # empty = every posting at the company; or e.g. ["data engineer", "java"]
+  locations: ["United States"]  # "Worldwide" = no location limit
+  posted_within_hours: 24       # 24 = new postings only; null = everything LinkedIn shows (max ~1000 per search)
+  max_pages_per_search: 10      # 25 postings per page
 
-# Target companies. If linkedin_id is set, the search uses LinkedIn's company filter
-# (find the id in the URL after clicking a company filter on LinkedIn: f_C=1419).
-# Otherwise the company name is added to the keywords and results are filtered by `match`.
-# Leave the list empty to apply to any company.
-companies:
-  - { name: "Capital One",       match: ["capital one"] }
-  - { name: "Synchrony",         match: ["synchrony"] }
-  - { name: "American Express",  match: ["american express", "amex"] }
-  - { name: "Discover",          match: ["discover financial", "discover"] }
-  - { name: "JPMorgan Chase",    match: ["jpmorgan", "jp morgan", "chase"] }
-  - { name: "Wells Fargo",       match: ["wells fargo"] }
-  - { name: "Bank of America",   match: ["bank of america"] }
-  - { name: "Citi",              match: ["citi", "citibank", "citigroup"] }
-  - { name: "Ally",              match: ["ally", "ally financial"] }
-  - { name: "PayPal",            match: ["paypal"] }
+details:
+  fetch: false                  # true = also open each NEW posting to read its description
+  max_per_run: 100
 
-filters:
-  title_include_any: []          # e.g. ["engineer", "developer"]; empty = no requirement
-  title_exclude: ["intern", "director", "vice president", "principal"]
-  description_exclude: ["security clearance", "active clearance"]
-
-limits:
-  max_applications_per_run: 20
-  max_applications_per_day: 40
-  delay_between_actions_sec: [1.5, 4.0]
-  delay_between_applications_sec: [30, 90]
-  delay_between_searches_sec: [5, 15]
-
-apply:
-  resume_path: "resume/resume.pdf"   # uploaded only when LinkedIn has no resume selected
-  on_unknown_question: skip          # skip  = discard the application and log the question
-                                     # pause = wait for you to answer it in the browser
-  unfollow_company: true             # untick "Follow <company>" before submitting
-  dry_run: false                     # true = fill everything but never click Submit
+pacing:                         # random pauses, in seconds; keep these gentle
+  between_pages: [4, 9]
+  between_companies: [10, 20]
+  between_details: [3, 7]
 
 browser:
-  channel: chrome                    # use your installed Chrome; null = Playwright's Chromium
-  user_data_dir: ".browser_profile"  # holds the LinkedIn login session
+  channel: chrome               # your installed Chrome; null = Playwright's Chromium
+  user_data_dir: ".browser_profile"
   headless: false

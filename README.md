@@ -1,91 +1,54 @@
-# LinkedIn Easy Apply bot — target companies
+# Outbox: LinkedIn job postings collector
 
-Searches LinkedIn every day for your keywords at a list of companies (Capital One, Synchrony, ...),
-applies automatically to **Easy Apply** jobs, and logs "apply on company website" jobs as
-`external` for the Workday part later.
+Collects every LinkedIn job posting from a list of companies (Synchrony, Capital One, Morgan Stanley,
+RBC, Wells Fargo, Goldman Sachs, Citi, Navy Federal, LPL, Vanguard, Fidelity, MUFG, ...) into one
+searchable list and CSV. It only **reads** postings: it never applies, messages or clicks Apply.
 
-## Easiest: the control panel
+## How it works
 
-```powershell
-pip install -r requirements.txt
-python -m playwright install chromium   # only needed if Google Chrome isn't installed
-python -m linkedin_bot ui                # opens http://127.0.0.1:8765
-```
+- A Chrome window logged in to your LinkedIn account opens LinkedIn's job search with the
+  **exact company filter** (`f_C=<company id>`), newest first, plus your location, date and keyword filters.
+- It reads each results page (25 postings), moves to the next page, then the next company.
+- Postings go into `data/postings.db`. A posting seen for the first time is marked **new**.
+- Each run writes `data/postings.csv` (everything) and `data/new-YYYY-MM-DD.csv` (new today).
+- Optional: open each new posting to also save its description, applicant count and salary/level chips.
 
-Everything below can be done from there:
+LinkedIn's logged-out job search refuses automated requests ("429 too many requests"), which is why
+this uses a logged-in browser.
 
-- **Run:** start or stop a run (tick *Dry run* the first time), log in to LinkedIn, and watch the live log.
-- **Jobs:** every job the bot looked at, with search and a status filter. *Company site* jobs are the ones to apply to on the bank's own careers page. Download them as CSV.
-- **Questions:** questions the bot couldn't answer. Pick or type the answer once and it's used from then on.
-- **Settings:** keywords, locations, companies, filters, limits, resume upload.
-- **Your answers:** your profile, years per skill, and question rules.
-
-The panel only listens on your own computer (127.0.0.1). Saving keeps the comments in your YAML files.
-
-## Command line (same features)
+## Start
 
 ```powershell
 pip install -r requirements.txt
-python -m linkedin_bot init      # creates config/config.yaml and config/answers.yaml
+python -m linkedin_bot ui        # control panel at http://127.0.0.1:8765
 ```
 
-1. Edit **config/config.yaml**: keywords, locations, companies, filters, limits.
-2. Edit **config/answers.yaml**: your profile, years per skill, and answers to common questions.
-   Blank answers are never guessed: the bot skips that job and logs the question instead.
-3. Put your resume at **resume/resume.pdf**. It's uploaded only if LinkedIn has no resume selected.
-4. `python -m linkedin_bot login`: log in yourself in the window that opens. The session is saved
-   in `.browser_profile/`, so keep that folder private.
+1. **Log in to LinkedIn** (once; the session is saved in `.browser_profile/`, so keep that folder private).
+2. Click **Collect** on one company first. The first time, it finds the company's LinkedIn page and ID.
+   Check the *LinkedIn page* column shows the right company.
+3. **Collect all companies.** Tick *Everything currently posted* for the first full pull; after that the
+   default (posted in the last 24 hours) picks up new postings each day.
+4. **Postings:** search, filter by company / new today / workplace, read descriptions, download CSV.
 
-## Daily use
+## Limits worth knowing
+
+- LinkedIn shows at most about **1,000 results per search** (40 pages). Big employers like Capital One or
+  Wells Fargo can have more. Add keywords or several locations in Settings to split the search.
+- Pages-per-search (default 10 = 250 postings) caps each search; the Collect page tells you when a
+  company hit it.
+- Automated browsing is against LinkedIn's User Agreement. The collector pauses between pages and
+  companies and **stops at any security check**. Don't shorten the pauses or run it many times a day.
+- LinkedIn changes its page markup now and then. If a run finds 0 postings for every company, the CSS
+  selectors in `linkedin_bot/collector.py` need updating.
+
+## Command line
 
 ```powershell
-python -m linkedin_bot run --dry-run --max 3   # FIRST: fills forms, never submits
-python -m linkedin_bot run                     # real run
+python -m linkedin_bot login
+python -m linkedin_bot resolve                     # find all companies' LinkedIn pages and IDs
+python -m linkedin_bot collect                     # all companies, posted within your window
+python -m linkedin_bot collect --company "Citi" --all-time --details
 python -m linkedin_bot stats
-python -m linkedin_bot export                  # data/jobs.csv, data/unanswered.csv
 ```
 
-Automate with Windows Task Scheduler (see the top of `scripts/run_daily.ps1`).
-
-## The improvement loop
-
-1. A run hits a question it can't answer, so it discards that application and logs the question.
-2. Open `data/unanswered.csv`, add a rule to `config/answers.yaml` (or a skill to `skills_experience`).
-3. The next run retries those jobs. Skipped and dry-run jobs are retried; applied, external and filtered jobs are not.
-
-Set `apply.on_unknown_question: pause` to answer unknown questions live in the browser instead.
-
-## Job statuses
-
-| status | meaning |
-|---|---|
-| applied | submitted |
-| dry_run | filled to the Submit step, not submitted |
-| external | job uses "Apply on company website" (most big banks), so it's in jobs.csv for you or the Workday bot |
-| skipped_unknown | a question had no answer, so it was discarded and logged in unanswered.csv |
-| skipped_filter | title or description filter |
-| already_applied / closed | nothing to do |
-| error | page or form problem, so it's retried next run |
-
-## Safety and limits
-
-- Automating LinkedIn goes against its User Agreement and can get your account restricted.
-  Keep the daily cap low (default 40/day, 20/run) and keep the random delays.
-- If LinkedIn shows a CAPTCHA or security check, the bot **stops**. Solve it yourself and wait before
-  running again. The bot does not try to bypass checks.
-- LinkedIn changes its page markup from time to time. If a run finds 0 jobs or no buttons, the CSS
-  selectors in `linkedin_bot/search.py` and `linkedin_bot/easy_apply.py` need updating.
-
-## Layout
-
-```
-linkedin_bot/
-  __main__.py    CLI and the run loop
-  search.py      search URLs, job cards, job page, Easy Apply vs external
-  easy_apply.py  walks the Easy Apply window step by step
-  answers.py     matches questions to config/answers.yaml
-  storage.py     SQLite (data/jobs.db), CSV export
-  browser.py     persistent Chrome session, login / security-check detection
-config/          *.example.yaml templates
-scripts/         run_daily.ps1 for Task Scheduler
-```
+Daily schedule: see `scripts/run_daily.ps1`.

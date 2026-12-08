@@ -1,74 +1,34 @@
-"""Local control panel: python -m linkedin_bot ui  ->  http://127.0.0.1:8765
-
-Runs the bot as a child process (so the UI stays responsive), tails its log,
-shows the job database, and edits config/answers YAML while keeping comments.
-"""
+"""Local control panel: python -m linkedin_bot ui  ->  http://127.0.0.1:8765"""
 from __future__ import annotations
 
 import datetime as dt
-import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
-from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap, CommentedSeq
-from ruamel.yaml.scalarstring import DoubleQuotedScalarString as DQ
+from flask import Flask, jsonify, request, send_file, send_from_directory
 
-from ..answers import AnswerBank, exact_pattern, pick_option, skill_subject
-from ..config import CONFIG_DIR, DATA_DIR, LOG_DIR, ROOT, ConfigError, load_config
+from ..config import (CONFIG_PATH, DATA_DIR, DB_PATH, LOG_DIR, ROOT, ConfigError, load_config,
+                      load_config_rt, save_config_rt)
 from ..storage import Store
 
 STATIC = Path(__file__).parent / "static"
-CONFIG_PATH = CONFIG_DIR / "config.yaml"
-ANSWERS_PATH = CONFIG_DIR / "answers.yaml"
-
 app = Flask(__name__, static_folder=None)
-
-_yaml = YAML()
-_yaml.preserve_quotes = True
-_yaml.indent(mapping=2, sequence=4, offset=2)
-_yaml.width = 120
-
-
-# ------------------------------------------------------------------ helpers
-def _store() -> Store:
-    return Store(DATA_DIR / "jobs.db")
-
-
-def _load_rt(path: Path):
-    if not path.exists():
-        shutil.copyfile(path.with_name(path.stem + ".example.yaml"), path)
-    with path.open(encoding="utf-8") as f:
-        return _yaml.load(f) or CommentedMap()
-
-
-def _dump_rt(doc, path: Path) -> None:
-    buf = io.StringIO()
-    _yaml.dump(doc, buf)
-    path.write_text(buf.getvalue(), encoding="utf-8")
-
-
-def _plain(node):
-    """ruamel node -> plain JSON-able python."""
-    return json.loads(json.dumps(node, default=str))
-
-
-def _merge(node, data: dict, replace: set[str] = frozenset()) -> None:
-    for k, v in data.items():
-        if k not in replace and isinstance(v, dict) and isinstance(node.get(k), dict):
-            _merge(node[k], v)
-        else:
-            node[k] = v
 
 
 def _bad(msg: str, code: int = 400):
     return jsonify({"error": msg}), code
+
+
+def _plain(node):
+    return json.loads(json.dumps(node, default=str))
 
 
 # ------------------------------------------------------------------ child process
@@ -76,6 +36,7 @@ class Runner:
     def __init__(self):
         self.proc: subprocess.Popen | None = None
         self.kind = ""
+        self.label = ""
         self.started = ""
         self.log_path: Path | None = None
         self._lock = threading.Lock()
@@ -83,10 +44,10 @@ class Runner:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self, kind: str, extra: list[str]) -> None:
+    def start(self, kind: str, extra: list[str], label: str) -> None:
         with self._lock:
             if self.running():
-                raise RuntimeError(f"A {self.kind} is already in progress.")
+                raise RuntimeError(f"Wait for the current task ({self.label}) to finish, or stop it.")
             LOG_DIR.mkdir(exist_ok=True)
             self.log_path = LOG_DIR / f"ui-{kind}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
             out = self.log_path.open("w", encoding="utf-8")
@@ -97,15 +58,14 @@ class Runner:
                 cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 env=env, creationflags=flags,
             )
-            self.kind = kind
+            self.kind, self.label = kind, label
             self.started = dt.datetime.now().isoformat(timespec="seconds")
 
     def stop(self) -> None:
         if not self.running():
             return
-        if os.name == "nt":  # kill the whole tree, including the Chrome it launched
-            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
-                           capture_output=True)
+        if os.name == "nt":  # whole tree, including the Chrome it launched
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
         else:
             self.proc.terminate()
         try:
@@ -123,6 +83,30 @@ class Runner:
 RUNNER = Runner()
 
 
+def _logged_in() -> bool:
+    """Look for LinkedIn's li_at cookie in the bot's Chrome profile (names are not encrypted)."""
+    profile = ROOT / ".browser_profile"
+    for rel in ("Default/Network/Cookies", "Default/Cookies"):
+        src = profile / rel
+        if not src.exists():
+            continue
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                dst = Path(td) / "c.db"
+                shutil.copyfile(src, dst)
+                con = sqlite3.connect(dst)
+                # Chrome time = microseconds since 1601-01-01
+                now_chrome = int((time.time() + 11644473600) * 1_000_000)
+                row = con.execute(
+                    "SELECT 1 FROM cookies WHERE host_key LIKE '%linkedin.com' AND name='li_at' "
+                    "AND (expires_utc = 0 OR expires_utc > ?)", (now_chrome,)).fetchone()
+                con.close()
+                return row is not None
+        except Exception:
+            return False
+    return False
+
+
 # ------------------------------------------------------------------ pages
 @app.get("/")
 def index():
@@ -134,57 +118,82 @@ def static_file(name):
     return send_from_directory(STATIC, name)
 
 
-# ------------------------------------------------------------------ run control
+# ------------------------------------------------------------------ status
 @app.get("/api/status")
 def status():
-    store = _store()
-    try:
-        summary = store.summary()
-        unanswered = store.db.execute("SELECT COUNT(*) FROM unanswered").fetchone()[0]
-        today = dt.date.today().isoformat()
-        today_counts = {r[0]: r[1] for r in store.db.execute(
-            "SELECT status, COUNT(*) FROM jobs WHERE updated_at LIKE ? GROUP BY status", (today + "%",))}
-        applied_today = store.applied_today()
-    finally:
-        store.close()
-    resume = ""
     try:
         cfg = load_config()
-        resume = cfg["apply"].get("resume_path") or ""
-        limits = cfg["limits"]
-    except ConfigError:
-        limits = {}
+        companies, cfg_error = cfg["companies"], ""
+        search = cfg["search"]
+    except ConfigError as e:
+        companies, cfg_error, search = [], str(e), {}
+    store = Store(DB_PATH)
+    try:
+        summary = {r["company_key"]: r for r in store.company_summary()}
+        runs = store.last_runs()
+        total = store.db.execute("SELECT COUNT(*) FROM postings").fetchone()[0]
+    finally:
+        store.close()
+    rows = []
+    for c in companies:
+        s = summary.get(c["name"], {})
+        r = runs.get(c["name"], {})
+        rows.append({
+            "name": c["name"],
+            "linkedin_name": c.get("linkedin_name", ""),
+            "linkedin_slug": c.get("linkedin_slug", ""),
+            "linkedin_ids": c.get("linkedin_ids") or [],
+            "total": s.get("total", 0),
+            "new_today": s.get("new_today", 0),
+            "last_run": r.get("started", ""),
+            "last_run_seen": r.get("seen"),
+            "last_run_new": r.get("new"),
+            "note": r.get("note", ""),
+        })
     proc = RUNNER.proc
     return jsonify({
         "running": RUNNER.running(),
         "kind": RUNNER.kind,
+        "label": RUNNER.label,
         "started": RUNNER.started,
         "exit_code": None if proc is None or proc.poll() is None else proc.returncode,
-        "summary": summary,
-        "today": today_counts,
-        "applied_today": applied_today,
-        "unanswered": unanswered,
-        "limits": limits,
-        "setup": {
-            "config": CONFIG_PATH.exists(),
-            "answers": ANSWERS_PATH.exists(),
-            "resume": bool(resume) and (ROOT / resume).exists(),
-            "resume_path": resume,
-            "login": (ROOT / ".browser_profile").exists(),
-        },
+        "logged_in": _logged_in(),
+        "config_error": cfg_error,
+        "companies": rows,
+        "total": total,
+        "new_today": sum(r["new_today"] for r in rows),
+        "search": search,
     })
 
 
-@app.post("/api/run")
-def run():
+# ------------------------------------------------------------------ actions
+@app.post("/api/collect")
+def collect():
     d = request.get_json(silent=True) or {}
-    extra = []
-    if d.get("dry_run"):
-        extra.append("--dry-run")
-    if d.get("max"):
-        extra += ["--max", str(int(d["max"]))]
+    extra, label = [], "collecting all companies"
+    if d.get("company"):
+        extra += ["--company", d["company"]]
+        label = f"collecting {d['company']}"
+    if d.get("all_time"):
+        extra.append("--all-time")
+    if d.get("details"):
+        extra.append("--details")
     try:
-        RUNNER.start("run", extra)
+        RUNNER.start("collect", extra, label)
+    except RuntimeError as e:
+        return _bad(str(e), 409)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/resolve")
+def resolve():
+    d = request.get_json(silent=True) or {}
+    extra, label = [], "finding company pages"
+    if d.get("company"):
+        extra += ["--company", d["company"], "--force"]
+        label = f"finding {d['company']} on LinkedIn"
+    try:
+        RUNNER.start("resolve", extra, label)
     except RuntimeError as e:
         return _bad(str(e), 409)
     return jsonify({"ok": True})
@@ -193,7 +202,7 @@ def run():
 @app.post("/api/login")
 def login():
     try:
-        RUNNER.start("login", [])
+        RUNNER.start("login", [], "logging in")
     except RuntimeError as e:
         return _bad(str(e), 409)
     return jsonify({"ok": True})
@@ -215,142 +224,113 @@ def log_tail():
         f.seek(0, 2)
         size = f.tell()
         if offset > size or request.args.get("name") != path.name:
-            offset = 0  # new log file
+            offset = 0
         f.seek(offset)
         chunk = f.read(200_000)
     return jsonify({"text": chunk.decode("utf-8", "replace"), "offset": offset + len(chunk), "name": path.name})
 
 
-# ------------------------------------------------------------------ jobs
-@app.get("/api/jobs")
-def jobs():
-    status = request.args.get("status", "")
-    q = request.args.get("q", "").strip()
-    sql = "SELECT * FROM jobs WHERE 1=1"
-    params: list = []
-    if status:
-        sql += " AND status=?"
-        params.append(status)
+# ------------------------------------------------------------------ postings
+def _where(args) -> tuple[str, list]:
+    sql, params = " WHERE 1=1", []
+    if args.get("company"):
+        sql += " AND company_key=?"
+        params.append(args["company"])
+    q = (args.get("q") or "").strip()
     if q:
-        sql += " AND (title LIKE ? OR company LIKE ? OR location LIKE ?)"
+        sql += " AND (title LIKE ? OR location LIKE ? OR description LIKE ?)"
         params += [f"%{q}%"] * 3
-    sql += " ORDER BY updated_at DESC LIMIT 1000"
-    store = _store()
+    seen = args.get("seen")
+    if seen in ("today", "week"):
+        days = 0 if seen == "today" else 6
+        since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+        sql += " AND first_seen >= ?"
+        params.append(since)
+    if args.get("workplace"):
+        sql += " AND workplace=?"
+        params.append(args["workplace"])
+    return sql, params
+
+
+@app.get("/api/postings")
+def postings():
+    where, params = _where(request.args)
+    store = Store(DB_PATH)
     try:
-        rows = [dict(r) for r in store.db.execute(sql, params)]
+        total = store.db.execute("SELECT COUNT(*) FROM postings" + where, params).fetchone()[0]
+        rows = [dict(r) for r in store.db.execute(
+            "SELECT job_id, company_key, company, title, location, workplace, posted_date, easy_apply, url, "
+            "first_seen, (description IS NOT NULL AND description <> '') AS has_details "
+            "FROM postings" + where + " ORDER BY first_seen DESC, posted_date DESC LIMIT 2000", params)]
     finally:
         store.close()
-    return jsonify(rows)
+    return jsonify({"total": total, "rows": rows})
 
 
-@app.get("/api/export/jobs.csv")
-def export_jobs():
-    store = _store()
+@app.get("/api/postings/<job_id>")
+def posting(job_id):
+    store = Store(DB_PATH)
     try:
-        files = store.export(DATA_DIR)
+        r = store.db.execute("SELECT * FROM postings WHERE job_id=?", (job_id,)).fetchone()
     finally:
         store.close()
-    return send_file(files[0], as_attachment=True, download_name="jobs.csv")
+    return jsonify(dict(r)) if r else _bad("Not found", 404)
 
 
-# ------------------------------------------------------------------ unanswered questions
-@app.get("/api/questions")
-def questions():
-    store = _store()
+@app.get("/api/export.csv")
+def export_csv():
+    where, params = _where(request.args)
+    store = Store(DB_PATH)
     try:
-        rows = [dict(r) for r in store.db.execute("SELECT * FROM unanswered ORDER BY times_seen DESC, last_seen DESC")]
+        name = "linkedin-postings"
+        if request.args.get("company"):
+            name += "-" + request.args["company"].lower().replace(" ", "-")
+        if request.args.get("seen"):
+            name += "-new-" + request.args["seen"]
+        path = store.export_csv(DATA_DIR / "exports" / f"{name}.csv", where, tuple(params))
     finally:
         store.close()
-    for r in rows:
-        r["options"] = json.loads(r.get("options") or "[]")
-        r["skill"] = skill_subject(r["question"])
-    return jsonify(rows)
+    return send_file(path, as_attachment=True, download_name=path.name)
 
 
-def _prune_resolved() -> int:
-    """Delete unanswered questions that the current answers.yaml can now answer."""
-    from ..config import load_answers
-
-    bank = AnswerBank(load_answers())
-    store = _store()
-    removed = 0
-    try:
-        for r in store.db.execute("SELECT question, options FROM unanswered").fetchall():
-            opts = json.loads(r["options"] or "[]")
-            ans = bank.answer(r["question"])
-            ok = pick_option(ans, opts) is not None if opts else bool(ans)
-            if ok:
-                store.db.execute("DELETE FROM unanswered WHERE question=?", (r["question"],))
-                removed += 1
-        store.db.commit()
-    finally:
-        store.close()
-    return removed
-
-
-@app.post("/api/questions/answer")
-def answer_question():
-    d = request.get_json(silent=True) or {}
-    question = (d.get("question") or "").strip()
-    answer = str(d.get("answer", "")).strip()
-    if not question or not answer:
-        return _bad("Type or pick an answer first.")
-    doc = _load_rt(ANSWERS_PATH)
-    if d.get("skill"):
-        try:
-            years = float(answer)
-        except ValueError:
-            return _bad("Years must be a number.")
-        skills = doc.get("skills_experience")
-        if skills is None:
-            doc["skills_experience"] = skills = CommentedMap()
-        skills[str(d["skill"]).strip().lower()] = int(years) if years.is_integer() else years
-    else:
-        rules = doc.get("rules")
-        if rules is None:
-            doc["rules"] = rules = CommentedSeq()
-        rule = CommentedMap()
-        rule["match"] = [DQ(exact_pattern(question))]
-        rule["answer"] = DQ(answer)
-        rules.insert(0, rule)
-    _dump_rt(doc, ANSWERS_PATH)
-    store = _store()
-    try:
-        store.db.execute("DELETE FROM unanswered WHERE question=?", (question,))
-        store.db.commit()
-    finally:
-        store.close()
-    also = _prune_resolved()
-    return jsonify({"ok": True, "also_resolved": also})
-
-
-@app.post("/api/questions/ignore")
-def ignore_question():
-    question = ((request.get_json(silent=True) or {}).get("question") or "").strip()
-    store = _store()
-    try:
-        store.db.execute("DELETE FROM unanswered WHERE question=?", (question,))
-        store.db.commit()
-    finally:
-        store.close()
-    return jsonify({"ok": True})
-
-
-# ------------------------------------------------------------------ settings files
+# ------------------------------------------------------------------ settings
 @app.get("/api/config")
 def get_config():
-    return jsonify(_plain(_load_rt(CONFIG_PATH)))
+    return jsonify(_plain(load_config_rt()))
 
 
 @app.put("/api/config")
 def put_config():
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _bad("Expected a JSON object.")
     backup = CONFIG_PATH.read_text(encoding="utf-8") if CONFIG_PATH.exists() else None
-    doc = _load_rt(CONFIG_PATH)
-    _merge(doc, data)
-    _dump_rt(doc, CONFIG_PATH)
+    doc = load_config_rt()
+    for section in ("search", "details", "pacing"):
+        if isinstance(data.get(section), dict):
+            for k, v in data[section].items():
+                doc.setdefault(section, CommentedMap())[k] = v
+    if isinstance(data.get("companies"), list):
+        rows = CommentedSeq()
+        for c in data["companies"]:
+            name = str(c.get("name", "")).strip()
+            if not name:
+                continue
+            m = CommentedMap(name=name)
+            if c.get("linkedin_slug"):
+                m["linkedin_slug"] = str(c["linkedin_slug"]).strip().strip("/")
+            ids = [int(i) for i in c.get("linkedin_ids") or [] if str(i).strip().isdigit()]
+            if ids:
+                seq = CommentedSeq(ids)
+                seq.fa.set_flow_style()
+                m["linkedin_ids"] = seq
+            if c.get("linkedin_name") and ids:
+                m["linkedin_name"] = c["linkedin_name"]
+            rows.append(m)
+        doc["companies"] = rows
+    save_config_rt(doc)
     try:
         load_config()
     except Exception as e:
@@ -360,58 +340,6 @@ def put_config():
     return jsonify({"ok": True})
 
 
-@app.get("/api/answers")
-def get_answers():
-    return jsonify(_plain(_load_rt(ANSWERS_PATH)))
-
-
-@app.put("/api/answers")
-def put_answers():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return _bad("Expected a JSON object.")
-    backup = ANSWERS_PATH.read_text(encoding="utf-8") if ANSWERS_PATH.exists() else None
-    # Quote every text value so YAML never turns "Yes"/"No"/"On" into booleans.
-    for k, v in list((data.get("profile") or {}).items()):
-        if isinstance(v, str):
-            data["profile"][k] = DQ(v)
-    rules = []
-    for r in data.get("rules") or []:
-        m = CommentedSeq([DQ(str(p)) for p in r.get("match") or []])
-        m.fa.set_flow_style()
-        rule = CommentedMap()
-        rule["match"] = m
-        rule["answer"] = DQ(str(r.get("answer") or ""))
-        rules.append(rule)
-    if "rules" in data:
-        data["rules"] = CommentedSeq(rules)
-    doc = _load_rt(ANSWERS_PATH)
-    _merge(doc, data, replace={"skills_experience", "rules"})
-    _dump_rt(doc, ANSWERS_PATH)
-    try:
-        from ..config import load_answers
-        AnswerBank(load_answers())  # validates every regex
-    except Exception as e:
-        if backup is not None:
-            ANSWERS_PATH.write_text(backup, encoding="utf-8")
-        return _bad(f"Not saved: {e}")
-    return jsonify({"ok": True, "also_resolved": _prune_resolved()})
-
-
-@app.post("/api/resume")
-def upload_resume():
-    f = request.files.get("file")
-    if not f or not f.filename.lower().endswith((".pdf", ".doc", ".docx")):
-        return _bad("Choose a PDF or Word file.")
-    dest_rel = "resume/" + Path(f.filename).name.replace(" ", "_")
-    (ROOT / "resume").mkdir(exist_ok=True)
-    f.save(ROOT / dest_rel)
-    doc = _load_rt(CONFIG_PATH)
-    doc.setdefault("apply", CommentedMap())["resume_path"] = dest_rel
-    _dump_rt(doc, CONFIG_PATH)
-    return jsonify({"ok": True, "resume_path": dest_rel})
-
-
 def serve(port: int = 8765, open_browser: bool = True) -> None:
     for d in (DATA_DIR, LOG_DIR):
         d.mkdir(exist_ok=True)
@@ -419,5 +347,6 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
     print(f"Control panel: {url}   (Ctrl+C to quit)")
     if open_browser:
         import webbrowser
+
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
