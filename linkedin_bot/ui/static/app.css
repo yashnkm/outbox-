@@ -178,6 +178,20 @@ fieldset { margin: 0; padding: var(--s5); min-width: 0; background: var(--sheet)
 legend { float: left; width: 100%; margin-bottom: var(--s4); font-size: 18px; font-weight: 700; }
 legend + * { clear: both; }
 .hint { margin: 0 0 var(--s4); color: var(--muted); font-size: 14px; max-width: 80ch; }
+.hint.below { margin: var(--s2) 0 0 24px; }
+.group-label { display: block; font-size: 14px; font-weight: 600; margin-bottom: var(--s2); }
+.radio-card {
+  display: flex !important; gap: var(--s3); align-items: flex-start; max-width: 760px;
+  padding: var(--s3) var(--s4); margin-bottom: var(--s2);
+  border: 1.5px solid var(--line); border-radius: var(--r-md); cursor: pointer; font-weight: 400 !important;
+}
+.radio-card:hover { border-color: var(--slate); }
+.radio-card:has(input:checked) { border-color: var(--carbon); background: var(--carbon-soft); }
+.radio-card input { accent-color: var(--carbon); width: 16px; height: 16px; margin: 3px 0 0; flex: none; }
+.radio-card span { font-size: 14px; color: var(--muted); }
+.radio-card b { display: block; font-size: 15px; font-weight: 700; color: var(--ink); }
+.check.spaced { margin-top: var(--s4); }
+.mode { display: block; margin-top: 2px; font-size: 12.5px; }
 .grid { display: grid; gap: var(--s4) var(--s5); margin-bottom: var(--s4); }
 .grid:last-child { margin-bottom: 0; }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }

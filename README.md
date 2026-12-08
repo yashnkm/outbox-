@@ -13,8 +13,18 @@ searchable list and CSV. It only **reads** postings: it never applies, messages 
 - Each run writes `data/postings.csv` (everything) and `data/new-YYYY-MM-DD.csv` (new today).
 - Optional: open each new posting to also save its description, applicant count and salary/level chips.
 
-LinkedIn's logged-out job search refuses automated requests ("429 too many requests"), which is why
-this uses a logged-in browser.
+## Two ways to collect (Settings → Browser → Collect as)
+
+| | My LinkedIn login | Guest, no login |
+|---|---|---|
+| Account | Your saved LinkedIn session (log in once) | None: a fresh Chrome with no profile |
+| Pages read | Logged-in job search, 25 per page | LinkedIn's public job search, loaded by scrolling |
+| How much | Up to ~1,000 postings per search | Fewer: LinkedIn asks guests to sign in after a while |
+| When LinkedIn says stop | Security check: the run stops | Sign-in wall: the run stops, keeps what it found, and the unfinished companies go first next run |
+
+Guest mode suits the daily "posted in the last 24 hours" check (a page or two per company). For a
+complete first pull of everything posted, the login mode gets much further. Neither mode tries to get
+around LinkedIn's limits.
 
 ## Start
 
@@ -48,6 +58,7 @@ python -m linkedin_bot login
 python -m linkedin_bot resolve                     # find all companies' LinkedIn pages and IDs
 python -m linkedin_bot collect                     # all companies, posted within your window
 python -m linkedin_bot collect --company "Citi" --all-time --details
+python -m linkedin_bot collect --guest             # no login, public pages
 python -m linkedin_bot stats
 ```
 

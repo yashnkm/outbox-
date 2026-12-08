@@ -124,9 +124,10 @@ def status():
     try:
         cfg = load_config()
         companies, cfg_error = cfg["companies"], ""
-        search = cfg["search"]
+        search, headless = cfg["search"], bool(cfg["browser"].get("headless"))
+        collect_as = cfg["collect_as"]
     except ConfigError as e:
-        companies, cfg_error, search = [], str(e), {}
+        companies, cfg_error, search, headless, collect_as = [], str(e), {}, False, "login"
     store = Store(DB_PATH)
     try:
         summary = {r["company_key"]: r for r in store.company_summary()}
@@ -163,6 +164,8 @@ def status():
         "total": total,
         "new_today": sum(r["new_today"] for r in rows),
         "search": search,
+        "headless": headless,
+        "collect_as": collect_as,
     })
 
 
@@ -308,10 +311,17 @@ def put_config():
         return _bad("Expected a JSON object.")
     backup = CONFIG_PATH.read_text(encoding="utf-8") if CONFIG_PATH.exists() else None
     doc = load_config_rt()
-    for section in ("search", "details", "pacing"):
+    for section in ("search", "details", "pacing", "browser"):
         if isinstance(data.get(section), dict):
             for k, v in data[section].items():
                 doc.setdefault(section, CommentedMap())[k] = v
+    if data.get("collect_as") in ("login", "guest"):
+        if "collect_as" in doc:
+            doc["collect_as"] = data["collect_as"]
+        else:  # older config files: add it just before the browser section
+            keys = list(doc.keys())
+            pos = keys.index("browser") if "browser" in keys else len(keys)
+            doc.insert(pos, "collect_as", data["collect_as"])
     if isinstance(data.get("companies"), list):
         rows = CommentedSeq()
         for c in data["companies"]:

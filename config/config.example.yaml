@@ -33,6 +33,8 @@ pacing:                         # random pauses, in seconds; keep these gentle
   between_companies: [10, 20]
   between_details: [3, 7]
 
+collect_as: login               # login = your LinkedIn session; guest = public pages, no account
+
 browser:
   channel: chrome               # your installed Chrome; null = Playwright's Chromium
   user_data_dir: ".browser_profile"

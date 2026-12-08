@@ -130,13 +130,91 @@ def cmd_resolve(args) -> int:
 
 
 def cmd_collect(args) -> int:
+    cfg = load_config()
+    if args.all_time:
+        cfg["search"]["posted_within_hours"] = None
+    if args.guest:
+        cfg["collect_as"] = "guest"
+    if cfg["collect_as"] == "guest":
+        return _collect_guest(cfg, args)
+    return _collect_login(cfg, args)
+
+
+def _finish(store: Store, totals: dict) -> None:
+    today = dt.date.today().isoformat()
+    all_csv = store.export_csv(DATA_DIR / "postings.csv")
+    new_csv = store.export_csv(DATA_DIR / f"new-{today}.csv", "WHERE first_seen LIKE ?", (today + "%",))
+    store.close()
+    log.info("Finished: %d postings seen, %d new. Files: %s, %s", totals["seen"], totals["new"], all_csv, new_csv)
+
+
+def _collect_guest(cfg: dict, args) -> int:
+    from playwright.sync_api import sync_playwright
+
+    from .guest import GuestBlocked, collect_company_guest, launch_guest, read_details_guest
+
+    companies = _pick(cfg, args.company)
+    store = Store(DB_PATH)
+    # Companies that were cut off (or never collected) go first, then the least recently collected.
+    runs = store.last_runs()
+
+    def order(c):
+        r = runs.get(c["name"])
+        if not r:
+            return (0, "")
+        return (0 if (r.get("note") or "").startswith("blocked") else 1, r.get("started") or "")
+
+    companies = sorted(companies, key=order)
+    totals = {"seen": 0, "new": 0}
+    hours = cfg["search"].get("posted_within_hours")
+    log.info("Guest mode (no login). Collecting %d compan%s, %s.", len(companies),
+             "y" if len(companies) == 1 else "ies",
+             f"posted in the last {hours} hours" if hours else "all current postings")
+    code = 0
+    with sync_playwright() as p:
+        browser, ctx = launch_guest(p, cfg, headless=True if args.headless else None)
+        page = ctx.new_page()
+        done = 0
+        try:
+            for i, c in enumerate(companies):
+                log.info("%s", c["name"])
+                r = collect_company_guest(page, store, c, cfg)
+                done += 1
+                totals["seen"] += r["seen"]
+                totals["new"] += r["new"]
+                log.info("  done: %d postings seen, %d new%s", r["seen"], r["new"],
+                         f" ({r['note']})" if r["note"] else "")
+                if i < len(companies) - 1:
+                    pause(cfg["pacing"]["between_companies"])
+            if cfg["details"]["fetch"] or args.details:
+                todo = store.needs_details(int(cfg["details"]["max_per_run"]))
+                if todo:
+                    log.info("Reading details for %d postings", len(todo))
+                for row in todo:
+                    store.save_details(row["job_id"], read_details_guest(page, row["url"]))
+                    log.info("  details: %s — %s", row["title"], row["company_key"])
+                    pause(cfg["pacing"]["between_details"])
+        except GuestBlocked as e:
+            log.warning("%s. Stopping politely; everything found so far is saved.", e)
+            left = [c["name"] for c in companies[done:]]  # companies[done] was cut off part-way
+            if left:
+                log.warning("Not finished this time (goes first next run): %s", ", ".join(left))
+            code = 4
+        finally:
+            try:
+                ctx.close()
+                browser.close()
+            except Exception:
+                pass
+            _finish(store, totals)
+    return code
+
+
+def _collect_login(cfg: dict, args) -> int:
     from playwright.sync_api import sync_playwright
 
     from .collector import collect_company, read_details
 
-    cfg = load_config()
-    if args.all_time:
-        cfg["search"]["posted_within_hours"] = None
     companies = _pick(cfg, args.company)
     store = Store(DB_PATH)
     totals = {"seen": 0, "new": 0}
@@ -186,12 +264,7 @@ def cmd_collect(args) -> int:
                 ctx.close()
             except Exception:
                 pass
-            today = dt.date.today().isoformat()
-            all_csv = store.export_csv(DATA_DIR / "postings.csv")
-            new_csv = store.export_csv(DATA_DIR / f"new-{today}.csv", "WHERE first_seen LIKE ?", (today + "%",))
-            store.close()
-            log.info("Finished: %d postings seen, %d new. Files: %s, %s", totals["seen"], totals["new"],
-                     all_csv, new_csv)
+            _finish(store, totals)
     return code
 
 
@@ -225,6 +298,7 @@ def main(argv=None) -> int:
     c.add_argument("--all-time", action="store_true", help="ignore 'posted within' for this run")
     c.add_argument("--details", action="store_true", help="also read descriptions of new postings")
     c.add_argument("--headless", action="store_true", help="hide the browser window")
+    c.add_argument("--guest", action="store_true", help="no login: use LinkedIn's public pages")
     sub.add_parser("export")
     sub.add_parser("stats")
     args = ap.parse_args(argv)

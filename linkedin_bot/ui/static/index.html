@@ -140,6 +140,19 @@
             <div></div>
           </div>
         </fieldset>
+
+        <fieldset>
+          <legend>Browser</legend>
+          <div class="group" role="radiogroup" aria-labelledby="mode-l">
+            <span id="mode-l" class="group-label">Collect as</span>
+            <label class="radio-card"><input type="radio" name="collect_as" value="login">
+              <span><b>My LinkedIn login</b>Gets the most: up to about 1,000 postings per search. Log in once; the session is saved.</span></label>
+            <label class="radio-card"><input type="radio" name="collect_as" value="guest">
+              <span><b>Guest, no login</b>Uses LinkedIn’s public job pages in a fresh Chrome with no account. LinkedIn shows guests fewer results before asking them to sign in; the run then stops and finishes the rest next time. Works best with “Last 24 hours”.</span></label>
+          </div>
+          <label class="check spaced"><input type="checkbox" name="headless"> Collect with Chrome hidden (headless)</label>
+          <p class="hint below">No window while collecting. Logging in always opens a visible window. LinkedIn is a little quicker to block hidden Chrome; if runs start stopping early, turn this off.</p>
+        </fieldset>
         <div class="savebar"><button class="btn primary" type="submit">Save settings</button></div>
       </form>
     </section>

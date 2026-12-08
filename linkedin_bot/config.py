@@ -28,6 +28,7 @@ DEFAULTS: dict = {
         "between_companies": [10, 20],
         "between_details": [3, 7],
     },
+    "collect_as": "login",
     "browser": {"channel": "chrome", "user_data_dir": ".browser_profile", "headless": False},
 }
 
@@ -60,6 +61,8 @@ def load_config(path: Path | None = None) -> dict:
             companies.append(c)
     if not companies:
         raise ConfigError("No companies in config/config.yaml")
+    if cfg.get("collect_as") not in ("login", "guest"):
+        raise ConfigError("collect_as must be 'login' or 'guest'")
     cfg["companies"] = companies
     return cfg
 

@@ -82,10 +82,14 @@ async function refreshStatus() {
   const h = s.search?.posted_within_hours;
   $("#window-note").textContent = h ? `(normally: posted in the last ${h < 48 ? h + " hours" : Math.round(h / 24) + " days"})` : "";
 
-  $("#session").innerHTML = s.logged_in
-    ? `<span class="dot on"></span>Logged in to LinkedIn`
-    : `<span class="dot"></span>Not logged in to LinkedIn`;
+  const guest = s.collect_as === "guest";
+  $("#session").innerHTML = guest
+    ? `<span class="dot on"></span><span>Guest mode<span class="mode">No LinkedIn login used</span></span>`
+    : s.logged_in
+      ? `<span class="dot on"></span>Logged in to LinkedIn`
+      : `<span class="dot"></span>Not logged in to LinkedIn`;
   $("#btn-login").textContent = s.logged_in ? "Log in again" : "Log in to LinkedIn";
+  $("#btn-login").hidden = guest;
 
   $("#btn-collect").hidden = s.running;
   $("#btn-stop").hidden = !s.running;
@@ -95,7 +99,9 @@ async function refreshStatus() {
   const st = $("#run-state");
   st.classList.remove("bad");
   if (s.running) {
-    const hint = s.kind === "login" ? "Log in using the Chrome window that opened." : "Leave the Chrome window alone until it finishes.";
+    const hint = s.kind === "login" ? "Log in using the Chrome window that opened."
+      : s.headless ? "Chrome is running hidden; follow along in the log below."
+      : "Leave the Chrome window alone until it finishes.";
     st.innerHTML = `<span class="live" aria-hidden="true"></span>${esc(s.label[0].toUpperCase() + s.label.slice(1))} since ${esc(when(s.started))}. ${esc(hint)}`;
   } else if (s.exit_code != null && s.kind) {
     const done = { collect: "Collection finished.", login: "Login finished.", resolve: "Company pages updated." }[s.kind];
@@ -104,14 +110,15 @@ async function refreshStatus() {
       1: "Stopped with an error. Read the activity log below.",
       2: "Stopped: LinkedIn showed a security check. Open LinkedIn in your own browser, complete it, and try again later.",
       3: "Not logged in. Use Log in to LinkedIn first.",
+      4: "Stopped at LinkedIn’s sign-in wall for guests. Everything found is saved, and the companies it didn’t finish go first next run.",
     };
     st.textContent = msgs[s.exit_code] ?? `Stopped by you.`;
-    st.classList.toggle("bad", s.exit_code !== 0);
+    st.classList.toggle("bad", ![0, 4].includes(s.exit_code));
   } else {
-    st.textContent = s.logged_in ? "" : "Start by logging in to LinkedIn. The session is saved, so you only do this once.";
+    st.textContent = guest || s.logged_in ? "" : "Start by logging in to LinkedIn. The session is saved, so you only do this once.";
   }
 
-  renderCompanies(s.companies);
+  renderCompanies(s.companies, guest);
   if (was && !s.running) {
     pollLog();
     if (current === "postings") loadPostings();
@@ -119,12 +126,12 @@ async function refreshStatus() {
   }
 }
 
-function renderCompanies(rows) {
+function renderCompanies(rows, guest = false) {
   const body = $("#company-rows");
   body.innerHTML = rows.map((c, i) => {
     const page = c.linkedin_slug
       ? `<a href="https://www.linkedin.com/company/${encodeURIComponent(c.linkedin_slug)}/jobs/" target="_blank" rel="noopener">${esc(c.linkedin_name || c.linkedin_slug)}</a>`
-      : `<span class="muted">Not looked up yet</span>`;
+      : `<span class="muted">${guest ? "Searched by name" : "Not looked up yet"}</span>`;
     const last = c.last_run ? `${esc(when(c.last_run))}<span class="sub">${fmt(c.last_run_seen)} seen, ${fmt(c.last_run_new)} new</span>` : `<span class="muted">Never</span>`;
     const note = c.note ? `<span class="sub warn">${esc(c.note)}</span>` : "";
     return `<tr>
@@ -134,7 +141,7 @@ function renderCompanies(rows) {
       <td class="num">${c.new_today ? `<span class="stamp new">${fmt(c.new_today)} new</span>` : `<span class="muted">0</span>`}</td>
       <td class="when">${last}</td>
       <td class="acts"><button class="btn ghost small" data-act="collect" data-i="${i}">Collect</button>
-        <button class="linkish" data-act="resolve" data-i="${i}">Find page again</button></td>
+        ${guest ? "" : `<button class="linkish" data-act="resolve" data-i="${i}">Find page again</button>`}</td>
     </tr>`;
   }).join("");
   $$("[data-act]", body).forEach((b) => {
@@ -294,6 +301,9 @@ async function loadSettings() {
   f.max_pages_per_search.value = s.max_pages_per_search ?? 10;
   f.details_fetch.checked = !!d.fetch;
   f.details_max.value = d.max_per_run ?? 100;
+  f.headless.checked = !!(c.browser || {}).headless;
+  const mode = c.collect_as === "guest" ? "guest" : "login";
+  $(`input[name=collect_as][value=${mode}]`, f).checked = true;
   $("#opt-details").checked = !!d.fetch;
 }
 loaders.settings = loadSettings;
@@ -316,6 +326,8 @@ $("#settings-form").addEventListener("submit", async (e) => {
       max_pages_per_search: Math.min(40, Number(f.max_pages_per_search.value) || 10),
     },
     details: { fetch: f.details_fetch.checked, max_per_run: Number(f.details_max.value) || 100 },
+    browser: { headless: f.headless.checked },
+    collect_as: $("input[name=collect_as]:checked", f)?.value || "login",
   };
   try {
     await api("/api/config", { method: "PUT", json: payload });
