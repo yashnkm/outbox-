@@ -1,0 +1,14 @@
+# Your LinkedIn login session — never commit or share this folder
+.browser_profile/
+
+# Personal config, answers and resume
+config/config.yaml
+config/answers.yaml
+resume/*
+!resume/.gitkeep
+
+# Run output
+data/
+logs/
+__pycache__/
+*.pyc

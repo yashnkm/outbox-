@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outbox — LinkedIn Easy Apply</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='5' width='22' height='22' rx='4' fill='none' stroke='%232b44b5' stroke-width='3' transform='rotate(-6 16 16)'/%3E%3Cpath d='M10 12h12M10 17h12M10 22h7' stroke='%232b44b5' stroke-width='2.6'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Main">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <strong>Outbox</strong>
+        <span>LinkedIn Easy Apply</span>
+      </div>
+    </div>
+    <ul class="nav">
+      <li><button data-view="run" aria-current="page">Run</button></li>
+      <li><button data-view="jobs">Jobs</button></li>
+      <li><button data-view="questions">Questions <span class="count" id="q-count" hidden></span></button></li>
+      <li><button data-view="settings">Settings</button></li>
+      <li><button data-view="answers">Your answers</button></li>
+    </ul>
+    <div class="setup" id="setup" aria-label="Setup checklist"></div>
+  </nav>
+
+  <main id="main">
+    <!-- RUN -->
+    <section class="view" id="view-run">
+      <header class="view-head">
+        <h1>Run</h1>
+        <p class="today" id="today">Loading today’s activity…</p>
+      </header>
+
+      <div class="console">
+        <div class="controls">
+          <button class="btn primary big" id="btn-start">Start run</button>
+          <button class="btn danger big" id="btn-stop" hidden>Stop run</button>
+          <label class="check"><input type="checkbox" id="opt-dry"> Dry run: fill forms but don’t submit</label>
+          <label class="inline-num">Up to <input type="number" id="opt-max" min="1" max="100" value="20"> applications</label>
+          <span class="spacer"></span>
+          <button class="btn ghost" id="btn-login">Log in to LinkedIn</button>
+        </div>
+        <p class="run-state" id="run-state" role="status"></p>
+      </div>
+
+      <div class="tape-wrap">
+        <div class="tape-head">
+          <h2>Activity log</h2>
+          <label class="check small"><input type="checkbox" id="opt-follow" checked> Follow new lines</label>
+        </div>
+        <pre class="tape" id="tape" tabindex="0" aria-live="off">No runs yet. Start a dry run first to watch the bot fill a few forms without submitting them.</pre>
+      </div>
+    </section>
+
+    <!-- JOBS -->
+    <section class="view" id="view-jobs" hidden>
+      <header class="view-head">
+        <h1>Jobs</h1>
+        <p>Every job the bot has looked at. Jobs marked <em>Company site</em> need applying on the company’s own careers page.</p>
+      </header>
+      <div class="toolbar">
+        <input type="search" id="job-q" placeholder="Search title, company or location" aria-label="Search jobs">
+        <select id="job-status" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          <option value="applied">Applied</option>
+          <option value="skipped_unknown">Needs answer</option>
+          <option value="external">Company site</option>
+          <option value="dry_run">Dry run</option>
+          <option value="skipped_filter">Filtered out</option>
+          <option value="already_applied">Already applied</option>
+          <option value="closed">Closed</option>
+          <option value="error">Error</option>
+        </select>
+        <span class="spacer"></span>
+        <a class="btn ghost" href="/api/export/jobs.csv">Download CSV</a>
+      </div>
+      <div class="table-wrap">
+        <table class="jobs">
+          <thead><tr><th>Status</th><th>Role</th><th>Location</th><th>Updated</th><th><span class="sr">Link</span></th></tr></thead>
+          <tbody id="job-rows"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="jobs-empty" hidden>No jobs here yet. Start a run to fill this list.</p>
+    </section>
+
+    <!-- QUESTIONS -->
+    <section class="view" id="view-questions" hidden>
+      <header class="view-head">
+        <h1>Questions</h1>
+        <p>The bot skipped these applications because it had no answer. Answer once and every future form that asks the same thing gets it. Only answer truthfully: these go to employers.</p>
+      </header>
+      <ol class="questions" id="question-list"></ol>
+      <p class="empty" id="questions-empty" hidden>Nothing waiting. Every question the bot met so far has an answer.</p>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="view-settings" hidden>
+      <header class="view-head">
+        <h1>Settings</h1>
+        <p>What to search for, which companies to target, and how hard to push.</p>
+      </header>
+      <form id="settings-form" class="sheet" novalidate>
+        <fieldset>
+          <legend>Search</legend>
+          <div class="grid two">
+            <label>Job titles or keywords<small>One per line</small><textarea name="keywords" rows="4"></textarea></label>
+            <label>Locations<small>One per line, as you’d type them on LinkedIn</small><textarea name="locations" rows="4"></textarea></label>
+          </div>
+          <div class="grid three">
+            <label>Posted within
+              <select name="posted_within_hours">
+                <option value="24">Last 24 hours</option>
+                <option value="72">Last 3 days</option>
+                <option value="168">Last week</option>
+                <option value="720">Last month</option>
+                <option value="">Any time</option>
+              </select>
+            </label>
+            <label>Result pages per search<small>25 jobs per page</small><input type="number" name="max_pages_per_search" min="1" max="40"></label>
+            <label class="check top"><input type="checkbox" name="easy_apply_only"> Only Easy Apply jobs<small>Leave off to also list company-site jobs</small></label>
+          </div>
+          <div class="grid two">
+            <div class="group" role="group" aria-labelledby="lvl-l"><span id="lvl-l" class="group-label">Experience level</span><div class="chips" id="exp-levels"></div></div>
+            <div class="group" role="group" aria-labelledby="wt-l"><span id="wt-l" class="group-label">Workplace</span><div class="chips" id="workplace"></div></div>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Companies</legend>
+          <p class="hint">Leave the list empty to apply to any company. “Also matches” catches name variants on LinkedIn (for example amex). The LinkedIn ID is optional; it makes searches exact.</p>
+          <table class="rows" aria-label="Companies">
+            <thead><tr><th>Company</th><th>Also matches</th><th>LinkedIn ID</th><th><span class="sr">Remove</span></th></tr></thead>
+            <tbody id="company-rows"></tbody>
+          </table>
+          <button type="button" class="btn ghost small" id="add-company">Add company</button>
+        </fieldset>
+
+        <fieldset>
+          <legend>Filters</legend>
+          <div class="grid three">
+            <label>Title must include one of<small>One per line; empty means anything</small><textarea name="title_include_any" rows="4"></textarea></label>
+            <label>Skip titles containing<small>One per line</small><textarea name="title_exclude" rows="4"></textarea></label>
+            <label>Skip descriptions containing<small>One per line</small><textarea name="description_exclude" rows="4"></textarea></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Limits and behaviour</legend>
+          <div class="grid three">
+            <label>Most applications per run<input type="number" name="max_applications_per_run" min="1" max="200"></label>
+            <label>Most applications per day<input type="number" name="max_applications_per_day" min="1" max="300"></label>
+            <label>When a question has no answer
+              <select name="on_unknown_question">
+                <option value="skip">Skip the job and list the question here</option>
+                <option value="pause">Wait for me (terminal runs only)</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid three">
+            <label class="check top"><input type="checkbox" name="unfollow_company"> Don’t follow companies I apply to</label>
+            <label class="check top"><input type="checkbox" name="dry_run"> Always dry run<small>Never submit, even from a scheduled run</small></label>
+            <div class="group">
+              <span class="group-label">Resume</span>
+              <p class="resume-line" id="resume-line"></p>
+              <label class="btn ghost small file">Upload resume<input type="file" id="resume-file" accept=".pdf,.doc,.docx"></label>
+            </div>
+          </div>
+        </fieldset>
+        <div class="savebar"><button class="btn primary" type="submit">Save settings</button></div>
+      </form>
+    </section>
+
+    <!-- ANSWERS -->
+    <section class="view" id="view-answers" hidden>
+      <header class="view-head">
+        <h1>Your answers</h1>
+        <p>What the bot puts into application forms on your behalf. A blank answer is never guessed: the bot skips that job instead.</p>
+      </header>
+      <form id="answers-form" class="sheet" novalidate>
+        <fieldset>
+          <legend>Profile</legend>
+          <div class="grid three" id="profile-fields"></div>
+          <label class="full">Cover letter<small>Used only when a form requires one</small><textarea name="cover_letter" rows="5"></textarea></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Years of experience by skill</legend>
+          <p class="hint">Answers questions like “How many years of experience do you have with Python?”</p>
+          <table class="rows narrow" aria-label="Skills">
+            <thead><tr><th>Skill</th><th>Years</th><th><span class="sr">Remove</span></th></tr></thead>
+            <tbody id="skill-rows"></tbody>
+          </table>
+          <button type="button" class="btn ghost small" id="add-skill">Add skill</button>
+          <label class="check"><input type="checkbox" name="use_default_years_for_unknown_skills"> For skills not listed, answer with my total years</label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Question rules</legend>
+          <p class="hint">Checked top to bottom; the first rule whose pattern appears in the question wins. Patterns are regular expressions, one per line.</p>
+          <ol class="rules" id="rule-rows"></ol>
+          <button type="button" class="btn ghost small" id="add-rule">Add rule</button>
+        </fieldset>
+        <div class="savebar"><button class="btn primary" type="submit">Save answers</button></div>
+      </form>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
